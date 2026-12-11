@@ -50,6 +50,15 @@ PYTHONPATH=src python3 -m snowgun_opt.cli serve --host 127.0.0.1 --port 8000
 
 公开端点：`GET /healthz`、`GET /routes`、`GET /api/nozzle/state`、`POST /api/nozzle/rank`、`POST /api/nozzle/rollback`、`POST /api/nozzle/policy`、`POST /api/nozzle/parity`。
 
+并发与分段续跑端点：`POST /api/nozzle/delivery/segment`（支持 `segment_index/segment_total` 与 `chunk_*`、`part_*` 别名及批量 `segments`）、`POST /api/nozzle/delivery/finalize`、`POST /api/nozzle/delivery/resume`、`GET /api/nozzle/delivery/batch`、`GET /api/nozzle/delivery/batches`；发榜闸门与依据链：`POST /api/nozzle/publish/decide`、`GET /api/nozzle/publish/decisions`、`GET /api/nozzle/leaderboard`。完整契约见 `docs/SPEC.md` 第 2~5 节。
+
+### 并发隔离 · 分段持久化 · 发榜留据
+
+- **并发落库互不干扰**：SQLite 单连接由可重入锁串行化（`busy_timeout=30s` + `BEGIN IMMEDIATE` 重试）；引擎按策略代次持有独立累加器与运行时锁，请求在入口钉死 `policy_gen`，多雪道并发提报全部成功且 epoch 线性连续，换策略不串榜。
+- **分段送数重启不丢进度**：每个分段原始载荷与哈希在接收时即落 `opt_delivery_segments`（同索引重放幂等、异载荷 409）；重启后新引擎从最新 `ACTIVE` 快照水合权重/epoch，`/delivery/resume` 重组分段并按绑定策略一次性整批计算，排位与权重 tick 与同策略整批逐值一致；finalize 的快照+批次+发榜决策在同一事务提交且按 `delivery-finalize:<batch_id>` 幂等。
+- **发榜时机由系统裁决并留依据**：`PublishDecider` 按“齐全即发 / 截止覆盖率法定人数 / 截止部分先发 / 未齐等待 / 后到数据推翻旧榜”输出确定性决策，每次判定（含 HOLD）连同覆盖率、截止时间、榜单摘要与 top_configs 写入 `opt_publish_decisions`，形成可追溯的版本链。
+- **零额外开销边界**：全部新增逻辑为 O(N) 增量与常量级锁/台账写入，`bench` 的吞吐、P95 与峰值堆内存与改造前同量级（400 项/8 批约 46 ms、峰值约 235 KB）。
+
 ## 可选容器部署
 
 如需通过容器拉起单实例服务（宿主机端口 `18523` 映射至容器 `8000`）：
